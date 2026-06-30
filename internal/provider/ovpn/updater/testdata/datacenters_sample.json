@@ -1,0 +1,25 @@
+{
+  "data": [
+    {
+      "id": 4,
+      "city": "Malmö",
+      "slug": "malmo",
+      "country_code": "SE",
+      "country": "Sweden",
+      "servers": [
+        { "id": 10, "name": "VPN01", "load": 3, "online": true, "ptr": "vpn01.prd.malmo.ovpn.com", "openvpn_port": 20001, "wireguard_port": 30001 },
+        { "id": 13, "name": "VPN06", "load": 2, "online": true, "ptr": "vpn06.prd.malmo.ovpn.com", "openvpn_port": 20006, "wireguard_port": 30006 }
+      ]
+    },
+    {
+      "id": 39,
+      "city": "Vienna",
+      "slug": "vienna",
+      "country_code": "AT",
+      "country": "Austria",
+      "servers": [
+        { "id": 104, "name": "VPN44", "load": 2, "online": true, "ptr": "vpn44.prd.vienna.ovpn.com", "openvpn_port": 20044, "wireguard_port": 30044 }
+      ]
+    }
+  ]
+}
