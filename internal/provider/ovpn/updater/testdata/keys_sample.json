@@ -1,0 +1,10 @@
+{
+  "keys": [
+    { "key": "e8Lkh1zZYbHmljDMMmvErVpvfRnrB4bWrHCvQmDvUDE=", "endpoint": "vpn01.prd.malmo.ovpn.com:9929", "ipv6_prefix": "fd00:0000:1337:cafe:1111:1111", "name": "mma01.conf" },
+    { "key": "X/9VAN4UImquYNAAh6WGzMhKPJMF1OSVp2aL2JGoml0=", "endpoint": "vpn44.prd.vienna.ovpn.com:9929", "ipv6_prefix": "fd00:0000:1337:cafe:1111:1111", "name": "vie44.conf" }
+  ],
+  "ipv4": true,
+  "ipv6": true,
+  "dns": "default",
+  "publicIp": false
+}

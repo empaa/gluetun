@@ -74,7 +74,7 @@ func (u Updater) Validate() (err error) {
 			}
 		}
 
-		if provider == providers.Ovpn {
+		if provider == providers.Ovpn && *u.Period > 0 {
 			switch {
 			case *u.OvpnCookieFile == "":
 				return fmt.Errorf("%w", ErrUpdaterOvpnCookieFileMissing)

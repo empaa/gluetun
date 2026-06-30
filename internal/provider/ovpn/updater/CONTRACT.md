@@ -5,6 +5,25 @@ API**; the login form is **hCaptcha-gated**, so unattended username/password log
 is impossible. The harvester therefore authenticates with a **long-lived
 `remember_web_*` cookie** captured once from a manual login.
 
+## ⬆ CORRECTIONS (live-verified 2026-06-30 — SUPERSEDE the zip description below)
+
+1. **Response is JSON, not a zip.** Sent as an XHR with `Accept: application/json` (+
+   `X-XSRF-TOKEN`), `POST /account/wireguard/configurations` returns JSON:
+   `{"keys":[{"key":"<server wg pubkey>","endpoint":"<host-or-ip>:9929","name":"mma01.conf"}, ...96...], "ipv4":..., "ipv6":..., "dns":..., "publicIp":...}`.
+   Parse `keys[]` directly — **no `archive/zip`**. Fixture: `testdata/keys_sample.json`.
+2. **`remote` controls endpoint form:** `"default"` → `endpoint = vpnNN.prd.<city>.ovpn.com:9929`
+   (hostname; join the datacenters API on it for country); `"ips"` → `endpoint = <IP>:9929` (raw
+   IP; skips DNS). Port always **9929**. `name` ("mma01.conf") is a stable per-server id.
+3. **The 403 was a Go cookie-auth bug, NOT a stale cookie.** The SAME cookies authenticate
+   from the browser (GET configurations → 200; POST → 200 JSON). Robust fix: set the `Cookie`
+   header explicitly from ALL `.ovpn.com` cookies in `secrets/ovpn-storage.json` AND
+   `X-XSRF-TOKEN` = url-decoded `XSRF-TOKEN` cookie value, rather than relying only on jar
+   domain/`__Secure-` handling. Keep a prime GET (carries `remember_web`) for session refresh.
+4. **Chosen shape:** `remote:"default"` (hostname) + datacenters join for country + gluetun
+   `ParallelResolver` for IPs. (Alt `remote:"ips"` to skip the resolver — documented, not used.)
+
+---
+
 ## Authentication
 
 - **Login is NOT automatable** (hCaptcha on `https://www.ovpn.com/en/account/login`).

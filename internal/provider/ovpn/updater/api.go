@@ -1,14 +1,12 @@
 package updater
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"strconv"
@@ -30,7 +28,7 @@ type location struct {
 	city        string
 }
 
-// confPeer holds the WireGuard peer data extracted from a .conf file.
+// confPeer holds the WireGuard peer data extracted from the keys JSON.
 type confPeer struct {
 	host     string
 	port     uint16
@@ -50,11 +48,13 @@ type storageState struct {
 }
 
 type apiClient struct {
-	client *http.Client
+	client    *http.Client
+	cookies   []storageStateCookie // all .ovpn.com cookies from the storage state
+	xsrfToken string               // url-decoded XSRF-TOKEN value (updated after prime)
 }
 
-// newAPIClient loads cookies from the Playwright storageState JSON file at cookieFile
-// and returns an apiClient whose http.Client jar is pre-loaded with the .ovpn.com cookies.
+// newAPIClient loads cookies from the Playwright storageState JSON file at cookieFile and
+// returns an apiClient that sends cookies explicitly via the Cookie header (no cookiejar).
 func newAPIClient(client *http.Client, cookieFile string) (*apiClient, error) {
 	data, err := os.ReadFile(cookieFile)
 	if err != nil {
@@ -65,62 +65,95 @@ func newAPIClient(client *http.Client, cookieFile string) (*apiClient, error) {
 		return nil, fmt.Errorf("parsing cookie file: %w", err)
 	}
 
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating cookie jar: %w", err)
-	}
-
-	u, err := url.Parse(ovpnBaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parsing base URL: %w", err)
-	}
-
-	var httpCookies []*http.Cookie
+	// Filter to exact ovpn.com and *.ovpn.com cookies only.
+	var filtered []storageStateCookie
 	for _, c := range ss.Cookies {
 		domain := strings.TrimPrefix(c.Domain, ".")
-		if !strings.HasSuffix(domain, ovpnCookieDomain) {
-			continue
+		if domain == ovpnCookieDomain || strings.HasSuffix(domain, "."+ovpnCookieDomain) {
+			filtered = append(filtered, c)
 		}
-		path := c.Path
-		if path == "" {
-			path = "/"
-		}
-		httpCookies = append(httpCookies, &http.Cookie{
-			Name:  c.Name,
-			Value: c.Value,
-			Path:  path,
-		})
 	}
-	jar.SetCookies(u, httpCookies)
 
-	// Clone the client to avoid mutating the caller's client.
+	// Extract the initial XSRF-TOKEN (url-decoded) from the stored cookies.
+	xsrf := ""
+	for _, c := range filtered {
+		if c.Name == ovpnXSRFCookieName {
+			decoded, err := url.QueryUnescape(c.Value)
+			if err != nil {
+				// Value may not be URL-encoded; use as-is.
+				xsrf = c.Value
+			} else {
+				xsrf = decoded
+			}
+			break
+		}
+	}
+
+	// Clone the client without a jar — we manage cookies explicitly via Cookie headers.
 	cloned := *client
-	cloned.Jar = jar
-	return &apiClient{client: &cloned}, nil
+	cloned.Jar = nil
+
+	return &apiClient{
+		client:    &cloned,
+		cookies:   filtered,
+		xsrfToken: xsrf,
+	}, nil
 }
 
-// prime performs a GET to the configurations page, letting the server refresh
-// the session. It returns the XSRF-TOKEN cookie value for use as X-XSRF-TOKEN.
-func (c *apiClient) prime(ctx context.Context) (xsrf string, err error) {
+// cookieHeader returns all stored .ovpn.com cookies as "name=value; name2=value2; ...".
+func (c *apiClient) cookieHeader() string {
+	parts := make([]string, 0, len(c.cookies))
+	for _, ck := range c.cookies {
+		parts = append(parts, ck.Name+"="+ck.Value)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// updateCookie replaces the stored value for a cookie by name, or appends a new entry.
+func (c *apiClient) updateCookie(name, value string) {
+	for i, ck := range c.cookies {
+		if ck.Name == name {
+			c.cookies[i].Value = value
+			return
+		}
+	}
+	c.cookies = append(c.cookies, storageStateCookie{Name: name, Value: value})
+}
+
+// prime performs a GET to the configurations page so the server can refresh the session
+// via the remember_web cookie. It captures any refreshed XSRF-TOKEN from Set-Cookie.
+func (c *apiClient) prime(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ovpnConfigurationsURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("building prime request: %w", err)
+		return fmt.Errorf("building prime request: %w", err)
 	}
+	req.Header.Set("Cookie", c.cookieHeader())
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("priming session: %w", err)
+		return fmt.Errorf("priming session: %w", err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 
-	u, _ := url.Parse(ovpnBaseURL)
-	for _, cookie := range c.client.Jar.Cookies(u) {
+	// Capture any refreshed cookies from the Set-Cookie response headers,
+	// preferring a new XSRF-TOKEN over the one loaded from storage.
+	for _, cookie := range resp.Cookies() {
+		c.updateCookie(cookie.Name, cookie.Value)
 		if cookie.Name == ovpnXSRFCookieName {
-			return cookie.Value, nil
+			decoded, err := url.QueryUnescape(cookie.Value)
+			if err != nil {
+				c.xsrfToken = cookie.Value
+			} else {
+				c.xsrfToken = decoded
+			}
 		}
 	}
-	return "", fmt.Errorf("XSRF-TOKEN cookie not found after priming: session cookie may be stale")
+
+	if c.xsrfToken == "" {
+		return fmt.Errorf("XSRF-TOKEN cookie not found after priming: session cookie may be stale")
+	}
+	return nil
 }
 
 // datacenterResponse mirrors the JSON structure of the /datacenters endpoint.
@@ -143,6 +176,7 @@ func (c *apiClient) fetchDatacenters(ctx context.Context) (map[string]location, 
 		return nil, fmt.Errorf("building datacenters request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cookie", c.cookieHeader())
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -194,8 +228,8 @@ type configRequest struct {
 	Platform   *string `json:"platform"`
 }
 
-// fetchConfigZip POSTs to the configurations endpoint and returns the raw ZIP bytes.
-func (c *apiClient) fetchConfigZip(ctx context.Context, xsrf, publicKey string) ([]byte, error) {
+// fetchConfigJSON POSTs to the configurations endpoint and returns the raw JSON bytes.
+func (c *apiClient) fetchConfigJSON(ctx context.Context, publicKey string) ([]byte, error) {
 	payload := configRequest{
 		Country:    "all",
 		Datacenter: "all",
@@ -212,113 +246,74 @@ func (c *apiClient) fetchConfigZip(ctx context.Context, xsrf, publicKey string) 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ovpnConfigurationsURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("building config zip request: %w", err)
+		return nil, fmt.Errorf("building config request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("X-XSRF-TOKEN", xsrf)
+	req.Header.Set("X-XSRF-TOKEN", c.xsrfToken)
 	req.Header.Set("Referer", ovpnConfigurationsURL)
+	req.Header.Set("Cookie", c.cookieHeader())
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetching config zip: %w", err)
+		return nil, fmt.Errorf("fetching config JSON: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading config zip response: %w", err)
+		return nil, fmt.Errorf("reading config response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("config zip HTTP %d: %.200s", resp.StatusCode, respBody)
+		return nil, fmt.Errorf("config HTTP %d: %.200s", resp.StatusCode, respBody)
 	}
-	// Detect HTML response (means auth/headers wrong) — ZIP starts with PK\x03\x04.
-	if len(respBody) < 4 || respBody[0] != 'P' || respBody[1] != 'K' || respBody[2] != 0x03 || respBody[3] != 0x04 {
+	// Detect non-JSON response (HTML means auth or headers wrong) — JSON starts with '{'.
+	if len(respBody) == 0 || respBody[0] != '{' {
 		ct := resp.Header.Get("Content-Type")
-		return nil, fmt.Errorf("expected zip but got Content-Type %q (auth or headers wrong): %.200s", ct, respBody)
+		return nil, fmt.Errorf("expected JSON but got Content-Type %q (auth or headers wrong): %.200s", ct, respBody)
 	}
 	return respBody, nil
 }
 
-// parseConfigZip parses an uncompressed (store) ZIP of WireGuard .conf files
-// and extracts the [Peer] Endpoint and PublicKey from each.
-func parseConfigZip(b []byte) ([]confPeer, error) {
-	r, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	if err != nil {
-		return nil, fmt.Errorf("opening zip: %w", err)
+// keysResponse mirrors the JSON structure of the POST /configurations endpoint.
+type keysResponse struct {
+	Keys []struct {
+		Key      string `json:"key"`
+		Endpoint string `json:"endpoint"`
+		Name     string `json:"name"`
+	} `json:"keys"`
+}
+
+// parseKeys parses the JSON body from the POST /configurations endpoint and returns
+// one confPeer per server entry, splitting endpoint into host+port.
+func parseKeys(jsonBody []byte) ([]confPeer, error) {
+	var kr keysResponse
+	if err := json.Unmarshal(jsonBody, &kr); err != nil {
+		return nil, fmt.Errorf("parsing keys JSON: %w", err)
 	}
-	var peers []confPeer
-	for _, f := range r.File {
-		if !strings.HasSuffix(f.Name, ".conf") {
-			continue
-		}
-		rc, err := f.Open()
+	peers := make([]confPeer, 0, len(kr.Keys))
+	for _, k := range kr.Keys {
+		host, portStr, err := splitHostPort(k.Endpoint)
 		if err != nil {
-			return nil, fmt.Errorf("opening %s: %w", f.Name, err)
+			return nil, fmt.Errorf("parsing endpoint %q: %w", k.Endpoint, err)
 		}
-		content, err := io.ReadAll(rc)
-		rc.Close()
+		portNum, err := strconv.ParseUint(portStr, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f.Name, err)
+			return nil, fmt.Errorf("parsing port %q: %w", portStr, err)
 		}
-		peer, err := parseConfPeer(content)
-		if err != nil {
-			return nil, fmt.Errorf("parsing %s: %w", f.Name, err)
+		if k.Key == "" {
+			return nil, fmt.Errorf("empty key for endpoint %q", k.Endpoint)
 		}
-		peers = append(peers, peer)
+		peers = append(peers, confPeer{
+			host:     host,
+			port:     uint16(portNum),
+			wgPubKey: k.Key,
+		})
 	}
 	return peers, nil
 }
 
-// parseConfPeer extracts the [Peer] section from a WireGuard .conf file.
-func parseConfPeer(content []byte) (confPeer, error) {
-	var p confPeer
-	inPeer := false
-	for _, rawLine := range strings.Split(string(content), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "[Peer]" {
-			inPeer = true
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			inPeer = false
-			continue
-		}
-		if !inPeer {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		switch key {
-		case "PublicKey":
-			p.wgPubKey = value
-		case "Endpoint":
-			host, portStr, err := splitHostPort(value)
-			if err != nil {
-				return confPeer{}, fmt.Errorf("parsing Endpoint %q: %w", value, err)
-			}
-			portNum, err := strconv.ParseUint(portStr, 10, 16)
-			if err != nil {
-				return confPeer{}, fmt.Errorf("parsing Endpoint port %q: %w", portStr, err)
-			}
-			p.host = host
-			p.port = uint16(portNum)
-		}
-	}
-	if p.host == "" {
-		return confPeer{}, fmt.Errorf("no Endpoint found in [Peer] section")
-	}
-	if p.wgPubKey == "" {
-		return confPeer{}, fmt.Errorf("no PublicKey found in [Peer] section")
-	}
-	return p, nil
-}
-
-// splitHostPort splits "host:port" for WireGuard endpoint strings.
+// splitHostPort splits "host:port" on the last colon (handles IPv6 and hostnames).
 func splitHostPort(endpoint string) (host, port string, err error) {
 	lastColon := strings.LastIndex(endpoint, ":")
 	if lastColon < 0 {

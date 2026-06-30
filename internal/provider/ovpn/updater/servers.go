@@ -44,19 +44,18 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 	if err != nil {
 		return nil, fmt.Errorf("api client: %w", err)
 	}
-	xsrf, err := c.prime(ctx)
-	if err != nil {
+	if err := c.prime(ctx); err != nil {
 		return nil, fmt.Errorf("priming session: %w", err)
 	}
 	locs, err := c.fetchDatacenters(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("datacenters: %w", err)
 	}
-	zipBytes, err := c.fetchConfigZip(ctx, xsrf, u.publicKey)
+	jsonBytes, err := c.fetchConfigJSON(ctx, u.publicKey)
 	if err != nil {
 		return nil, fmt.Errorf("generating configs: %w", err)
 	}
-	peers, err := parseConfigZip(zipBytes)
+	peers, err := parseKeys(jsonBytes)
 	if err != nil {
 		return nil, fmt.Errorf("parsing configs: %w", err)
 	}
@@ -86,9 +85,13 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 		})
 	}
 
-	if len(entries) < minServers {
-		return nil, fmt.Errorf("%w: %d < %d", common.ErrNotEnoughServers, len(entries), minServers)
+	// Fix 3: minServers gate runs after buildServers, which drops zero-IP entries.
+	servers, err = buildServers(entries)
+	if err != nil {
+		return nil, fmt.Errorf("building servers: %w", err)
 	}
-
-	return buildServers(entries)
+	if len(servers) < minServers {
+		return nil, fmt.Errorf("%w: %d < %d", common.ErrNotEnoughServers, len(servers), minServers)
+	}
+	return servers, nil
 }
