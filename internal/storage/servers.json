@@ -253081,6 +253081,11 @@
       }
     ]
   },
+  "ovpn": {
+    "version": 1,
+    "timestamp": 0,
+    "servers": []
+  },
   "perfect privacy": {
     "version": 1,
     "timestamp": 1682032240,
