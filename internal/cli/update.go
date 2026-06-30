@@ -54,6 +54,9 @@ func (c *CLI) Update(ctx context.Context, args []string, logger UpdaterLogger) e
 		"(Retro-compatibility) Username to use to authenticate with Proton. Use -proton-email instead.") // v4 remove this
 	flagSet.StringVar(&protonEmail, "proton-email", "", "Email to use to authenticate with Proton")
 	flagSet.StringVar(&protonPassword, "proton-password", "", "Password to use to authenticate with Proton")
+	var ovpnCookieFile, ovpnPublicKey string
+	flagSet.StringVar(&ovpnCookieFile, "ovpn-cookie-file", "", "Path to Playwright storageState JSON with OVPN session cookies")
+	flagSet.StringVar(&ovpnPublicKey, "ovpn-public-key", "", "WireGuard public key registered on the OVPN account")
 	if err := flagSet.Parse(args); err != nil {
 		return err
 	}
@@ -79,6 +82,11 @@ func (c *CLI) Update(ctx context.Context, args []string, logger UpdaterLogger) e
 		}
 		options.ProtonEmail = &protonEmail
 		options.ProtonPassword = &protonPassword
+	}
+
+	if slices.Contains(options.Providers, providers.Ovpn) {
+		options.OvpnCookieFile = &ovpnCookieFile
+		options.OvpnPublicKey = &ovpnPublicKey
 	}
 
 	options.SetDefaults(options.Providers[0])

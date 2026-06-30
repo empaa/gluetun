@@ -7,12 +7,21 @@ import (
 )
 
 type Updater struct {
-	client   *http.Client
-	username string
-	password string
-	warner   common.Warner
+	client           *http.Client
+	parallelResolver common.ParallelResolver
+	warner           common.Warner
+	cookieFile       string
+	publicKey        string
 }
 
-func New(client *http.Client, warner common.Warner, username, password string) *Updater {
-	return &Updater{client: client, username: username, password: password, warner: warner}
+func New(client *http.Client, warner common.Warner, parallelResolver common.ParallelResolver,
+	cookieFile, publicKey string,
+) *Updater {
+	return &Updater{
+		client:           client,
+		parallelResolver: parallelResolver,
+		warner:           warner,
+		cookieFile:       cookieFile,
+		publicKey:        publicKey,
+	}
 }

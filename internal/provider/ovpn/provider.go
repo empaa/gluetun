@@ -16,12 +16,13 @@ type Provider struct {
 }
 
 func New(storage common.Storage, randSource rand.Source, client *http.Client,
-	updaterWarner common.Warner, username, password string,
+	updaterWarner common.Warner, parallelResolver common.ParallelResolver,
+	cookieFile, publicKey string,
 ) *Provider {
 	return &Provider{
 		storage:    storage,
 		randSource: randSource,
-		Fetcher:    updater.New(client, updaterWarner, username, password),
+		Fetcher:    updater.New(client, updaterWarner, parallelResolver, cookieFile, publicKey),
 	}
 }
 

@@ -3,13 +3,92 @@ package updater
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/qdm12/gluetun/internal/models"
 	"github.com/qdm12/gluetun/internal/provider/common"
+	"github.com/qdm12/gluetun/internal/updater/resolver"
 )
+
+func parallelResolverSettings(hosts []string) resolver.ParallelSettings {
+	const (
+		maxFailRatio    = 0.1
+		maxDuration     = 20 * time.Second
+		betweenDuration = time.Second
+		maxNoNew        = 2
+		maxFails        = 2
+	)
+	return resolver.ParallelSettings{
+		Hosts:        hosts,
+		MaxFailRatio: maxFailRatio,
+		Repeat: resolver.RepeatSettings{
+			MaxDuration:     maxDuration,
+			BetweenDuration: betweenDuration,
+			MaxNoNew:        maxNoNew,
+			MaxFails:        maxFails,
+			SortIPs:         true,
+		},
+	}
+}
 
 func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 	servers []models.Server, err error,
 ) {
-	return nil, fmt.Errorf("%w: ovpn updater not yet implemented", common.ErrNotEnoughServers)
+	if u.cookieFile == "" {
+		return nil, fmt.Errorf("%w: ovpn cookie file empty", common.ErrCredentialsMissing)
+	}
+	if u.publicKey == "" {
+		return nil, fmt.Errorf("%w: ovpn public key empty", common.ErrCredentialsMissing)
+	}
+	c, err := newAPIClient(u.client, u.cookieFile)
+	if err != nil {
+		return nil, fmt.Errorf("api client: %w", err)
+	}
+	xsrf, err := c.prime(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("priming session: %w", err)
+	}
+	locs, err := c.fetchDatacenters(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("datacenters: %w", err)
+	}
+	zipBytes, err := c.fetchConfigZip(ctx, xsrf, u.publicKey)
+	if err != nil {
+		return nil, fmt.Errorf("generating configs: %w", err)
+	}
+	peers, err := parseConfigZip(zipBytes)
+	if err != nil {
+		return nil, fmt.Errorf("parsing configs: %w", err)
+	}
+
+	hosts := make([]string, len(peers))
+	for i, p := range peers {
+		hosts[i] = p.host
+	}
+	resolveSettings := parallelResolverSettings(hosts)
+	hostToIPs, warnings, err := u.parallelResolver.Resolve(ctx, resolveSettings)
+	for _, w := range warnings {
+		u.warner.Warn(w)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolving hosts: %w", err)
+	}
+
+	entries := make([]serverEntry, 0, len(peers))
+	for _, p := range peers {
+		loc := locs[p.host]
+		entries = append(entries, serverEntry{
+			Hostname: p.host,
+			City:     loc.city,
+			Country:  loc.country,
+			WgPubKey: p.wgPubKey,
+			IPs:      hostToIPs[p.host],
+		})
+	}
+
+	if len(entries) < minServers {
+		return nil, fmt.Errorf("%w: %d < %d", common.ErrNotEnoughServers, len(entries), minServers)
+	}
+
+	return buildServers(entries)
 }

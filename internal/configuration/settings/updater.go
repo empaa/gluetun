@@ -32,10 +32,11 @@ type Updater struct {
 	// Providers is the list of VPN service providers
 	// to update server information for.
 	Providers []string
-	// OvpnUsername is the username to authenticate with the OVPN API.
-	OvpnUsername *string
-	// OvpnPassword is the password to authenticate with the OVPN API.
-	OvpnPassword *string
+	// OvpnCookieFile is the path to the Playwright storageState JSON file
+	// containing the OVPN session cookies.
+	OvpnCookieFile *string
+	// OvpnPublicKey is the WireGuard public key registered on the OVPN account.
+	OvpnPublicKey *string
 	// ProtonEmail is the email to authenticate with the Proton API.
 	ProtonEmail *string
 	// ProtonPassword is the password to authenticate with the Proton API.
@@ -74,14 +75,11 @@ func (u Updater) Validate() (err error) {
 		}
 
 		if provider == providers.Ovpn {
-			authenticatedAPI := *u.OvpnUsername != "" || *u.OvpnPassword != ""
-			if authenticatedAPI {
-				switch {
-				case *u.OvpnUsername == "":
-					return fmt.Errorf("%w", ErrUpdaterOvpnUsernameMissing)
-				case *u.OvpnPassword == "":
-					return fmt.Errorf("%w", ErrUpdaterOvpnPasswordMissing)
-				}
+			switch {
+			case *u.OvpnCookieFile == "":
+				return fmt.Errorf("%w", ErrUpdaterOvpnCookieFileMissing)
+			case *u.OvpnPublicKey == "":
+				return fmt.Errorf("%w", ErrUpdaterOvpnPublicKeyMissing)
 			}
 		}
 	}
@@ -95,8 +93,8 @@ func (u *Updater) copy() (copied Updater) {
 		DNSAddress:     u.DNSAddress,
 		MinRatio:       u.MinRatio,
 		Providers:      gosettings.CopySlice(u.Providers),
-		OvpnUsername:   gosettings.CopyPointer(u.OvpnUsername),
-		OvpnPassword:   gosettings.CopyPointer(u.OvpnPassword),
+		OvpnCookieFile: gosettings.CopyPointer(u.OvpnCookieFile),
+		OvpnPublicKey:  gosettings.CopyPointer(u.OvpnPublicKey),
 		ProtonEmail:    gosettings.CopyPointer(u.ProtonEmail),
 		ProtonPassword: gosettings.CopyPointer(u.ProtonPassword),
 	}
@@ -110,8 +108,8 @@ func (u *Updater) overrideWith(other Updater) {
 	u.DNSAddress = gosettings.OverrideWithComparable(u.DNSAddress, other.DNSAddress)
 	u.MinRatio = gosettings.OverrideWithComparable(u.MinRatio, other.MinRatio)
 	u.Providers = gosettings.OverrideWithSlice(u.Providers, other.Providers)
-	u.OvpnUsername = gosettings.OverrideWithPointer(u.OvpnUsername, other.OvpnUsername)
-	u.OvpnPassword = gosettings.OverrideWithPointer(u.OvpnPassword, other.OvpnPassword)
+	u.OvpnCookieFile = gosettings.OverrideWithPointer(u.OvpnCookieFile, other.OvpnCookieFile)
+	u.OvpnPublicKey = gosettings.OverrideWithPointer(u.OvpnPublicKey, other.OvpnPublicKey)
 	u.ProtonEmail = gosettings.OverrideWithPointer(u.ProtonEmail, other.ProtonEmail)
 	u.ProtonPassword = gosettings.OverrideWithPointer(u.ProtonPassword, other.ProtonPassword)
 }
@@ -130,8 +128,8 @@ func (u *Updater) SetDefaults(vpnProvider string) {
 	}
 
 	// Set these to empty strings to avoid nil pointer panics
-	u.OvpnUsername = gosettings.DefaultPointer(u.OvpnUsername, "")
-	u.OvpnPassword = gosettings.DefaultPointer(u.OvpnPassword, "")
+	u.OvpnCookieFile = gosettings.DefaultPointer(u.OvpnCookieFile, "")
+	u.OvpnPublicKey = gosettings.DefaultPointer(u.OvpnPublicKey, "")
 	u.ProtonEmail = gosettings.DefaultPointer(u.ProtonEmail, "")
 	u.ProtonPassword = gosettings.DefaultPointer(u.ProtonPassword, "")
 }
@@ -151,8 +149,8 @@ func (u Updater) toLinesNode() (node *gotree.Node) {
 	node.Appendf("Minimum ratio: %.1f", u.MinRatio)
 	node.Appendf("Providers to update: %s", strings.Join(u.Providers, ", "))
 	if slices.Contains(u.Providers, providers.Ovpn) {
-		node.Appendf("OVPN username: %s", *u.OvpnUsername)
-		node.Appendf("OVPN password: %s", gosettings.ObfuscateKey(*u.OvpnPassword))
+		node.Appendf("OVPN cookie file: %s", *u.OvpnCookieFile)
+		node.Appendf("OVPN public key: %s", gosettings.ObfuscateKey(*u.OvpnPublicKey))
 	}
 	if slices.Contains(u.Providers, providers.Protonvpn) {
 		node.Appendf("Proton API email: %s", *u.ProtonEmail)
@@ -180,8 +178,8 @@ func (u *Updater) read(r *reader.Reader) (err error) {
 
 	u.Providers = r.CSV("UPDATER_VPN_SERVICE_PROVIDERS")
 
-	u.OvpnUsername = r.Get("UPDATER_OVPN_USERNAME")
-	u.OvpnPassword = r.Get("UPDATER_OVPN_PASSWORD")
+	u.OvpnCookieFile = r.Get("UPDATER_OVPN_COOKIE_FILE")
+	u.OvpnPublicKey = r.Get("UPDATER_OVPN_PUBLIC_KEY")
 
 	u.ProtonEmail = r.Get("UPDATER_PROTONVPN_EMAIL")
 	if u.ProtonEmail == nil {
