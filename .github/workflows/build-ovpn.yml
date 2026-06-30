@@ -1,0 +1,29 @@
+name: build-ovpn
+on:
+  push:
+    branches: [ovpn-provider]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/empaa/gluetun-ovpn:latest
+          build-args: |
+            VERSION=v3.41.1-ovpn
+            COMMIT=${{ github.sha }}
