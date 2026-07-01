@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/qdm12/gluetun/internal/constants/vpn"
+	"github.com/qdm12/gluetun/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,4 +38,51 @@ func Test_buildServers(t *testing.T) {
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("1.2.3.4")}, s.IPs)
 	assert.False(t, s.TCP)
 	assert.False(t, s.UDP)
+}
+
+func Test_validateServerCountries(t *testing.T) {
+	t.Parallel()
+
+	srv := func(country string) models.Server {
+		return models.Server{VPN: vpn.Wireguard, Country: country}
+	}
+
+	testCases := map[string]struct {
+		servers    []models.Server
+		minServers int
+		errWrapped error
+	}{
+		"all have a country and meet min": {
+			servers:    []models.Server{srv("Sweden"), srv("Norway"), srv("Denmark")},
+			minServers: 3,
+			errWrapped: nil,
+		},
+		"all country-less (degraded/empty datacenters)": {
+			servers:    []models.Server{srv(""), srv(""), srv("")},
+			minServers: 3,
+			errWrapped: ErrTooFewServerCountries,
+		},
+		"enough with a country despite some blanks": {
+			servers:    []models.Server{srv("Sweden"), srv("Norway"), srv("")},
+			minServers: 2,
+			errWrapped: nil,
+		},
+		"too few with a country": {
+			servers:    []models.Server{srv("Sweden"), srv(""), srv("")},
+			minServers: 2,
+			errWrapped: ErrTooFewServerCountries,
+		},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := validateServerCountries(testCase.servers, testCase.minServers)
+			if testCase.errWrapped != nil {
+				require.ErrorIs(t, err, testCase.errWrapped)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

@@ -1,6 +1,8 @@
 package updater
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
 	"sort"
 	"strings"
@@ -8,6 +10,13 @@ import (
 	"github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/models"
 )
+
+// ErrTooFewServerCountries indicates too few built servers carry a non-empty Country — the
+// signature of a degraded/empty OVPN datacenters response (servers still resolve and get
+// wireguard public keys, but the country/city join yields nothing). Gating on it turns a
+// would-be silent SERVER_COUNTRIES=0 tunnel-down into a loud update failure that preserves the
+// prior good servers.json.
+var ErrTooFewServerCountries = errors.New("too few servers with a country")
 
 type serverEntry struct {
 	Hostname string
@@ -43,4 +52,22 @@ func buildServers(entries []serverEntry) (servers []models.Server, err error) {
 	}
 	sort.Sort(models.SortableServers(servers))
 	return servers, nil
+}
+
+// validateServerCountries fails when fewer than minServers carry a non-empty Country. A healthy
+// datacenters response gives (almost) every server a country, so this only trips on a degraded
+// upstream (200-but-empty/partial datacenters JSON); without it those country-less servers pass
+// every other gate and get written, and SERVER_COUNTRIES then filters to zero servers.
+func validateServerCountries(servers []models.Server, minServers int) error {
+	withCountry := 0
+	for i := range servers {
+		if servers[i].Country != "" {
+			withCountry++
+		}
+	}
+	if withCountry < minServers {
+		return fmt.Errorf("%w: %d of %d servers have a country (datacenters response likely degraded)",
+			ErrTooFewServerCountries, withCountry, len(servers))
+	}
+	return nil
 }

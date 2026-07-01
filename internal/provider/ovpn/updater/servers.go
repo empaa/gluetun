@@ -93,5 +93,12 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 	if len(servers) < minServers {
 		return nil, fmt.Errorf("%w: %d < %d", common.ErrNotEnoughServers, len(servers), minServers)
 	}
+	// Country-validation gate: a degraded datacenters response yields servers that resolve and
+	// carry pubkeys but no country, which would otherwise pass every gate above and get written,
+	// making SERVER_COUNTRIES match zero servers (silent tunnel-down). Fail loudly instead so
+	// gluetun keeps the prior good servers.json.
+	if err = validateServerCountries(servers, minServers); err != nil {
+		return nil, err
+	}
 	return servers, nil
 }
